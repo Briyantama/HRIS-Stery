@@ -4,6 +4,7 @@
 **Date:** 2026-11-08  
 **Deciders:** Owner (decisions D1, D2, D5 of intent `261108-stack-align-sela`)  
 **Supersedes:** ADR-0001
+**Amended by:** ADR-0007 (opaque session and static SPA dropped; SSR and RSA JWT retained)
 
 ---
 

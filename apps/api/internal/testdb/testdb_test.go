@@ -1,7 +1,10 @@
 package testdb_test
 
 import (
+	"context"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Briyantama/HRIS-Stery/internal/testdb"
 )
@@ -27,5 +30,21 @@ func TestNewMigrated_returnsIndependentMigratedDatabases(t *testing.T) {
 	}
 	if bootstrapped != 1 || applied < 1 {
 		t.Errorf("auth schema=%d applied=%d: the copy is not migrated", bootstrapped, applied)
+	}
+}
+
+func TestNewMigratedURL_runsAsAppRole(t *testing.T) {
+	pool, err := pgxpool.New(context.Background(), testdb.NewMigratedURL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+
+	var user string
+	var bypass bool
+	err = pool.QueryRow(context.Background(), `SELECT current_user, (SELECT rolbypassrls OR rolsuper FROM pg_roles WHERE rolname = current_user)`).Scan(&user, &bypass)
+
+	if err != nil || user != "hris_app" || bypass {
+		t.Fatalf("current_user=%q bypass=%v err=%v; want hris_app without bypass", user, bypass, err)
 	}
 }
