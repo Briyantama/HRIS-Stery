@@ -23,3 +23,8 @@ type ChannelConfigRepository interface {
 	GetByTenant(ctx context.Context, tenantID TenantID) (*NotificationChannelConfig, error)
 	Update(ctx context.Context, config *NotificationChannelConfig) error
 }
+
+// EmailSender delivers one plain-text email. Implemented by infrastructure/mailer.
+type EmailSender interface {
+	Send(ctx context.Context, to, subject, body string) error
+}
