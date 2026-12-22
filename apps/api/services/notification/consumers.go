@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 
-	"github.com/Briyantama/HRIS-Stery/services/notification/application/commands"
 	"github.com/Briyantama/HRIS-Stery/services/notification/application/consumers"
 	"github.com/Briyantama/HRIS-Stery/services/notification/domain"
 	"github.com/Briyantama/HRIS-Stery/services/notification/infrastructure/postgres"
@@ -34,7 +33,7 @@ type eventPayload struct {
 // Consumers returns the stream handlers keyed by event type (the old auth, employee and leave consumers).
 func Consumers(d Deps) map[string]events.Handler {
 	configs := postgres.NewChannelConfigRepository(d.Pool)
-	send := commands.NewSendNotificationHandler(postgres.NewNotificationRepository(d.Pool))
+	send := newSendHandler(d)
 	auth := consumers.NewAuthEventConsumer(send, configs)
 	employee := consumers.NewEmployeeEventConsumer(send, configs)
 	leave := consumers.NewLeaveEventConsumer(send, configs)

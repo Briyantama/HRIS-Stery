@@ -28,3 +28,8 @@ type ChannelConfigRepository interface {
 type EmailSender interface {
 	Send(ctx context.Context, to, subject, body string) error
 }
+
+// RecipientResolver maps a tenant-scoped recipient UUID (employee or auth user) to an email address.
+type RecipientResolver interface {
+	ResolveEmail(ctx context.Context, tenantID TenantID, recipientID RecipientID) (string, error)
+}

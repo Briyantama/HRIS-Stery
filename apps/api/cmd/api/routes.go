@@ -45,7 +45,7 @@ func build(cfg config.Config, pool *pgxpool.Pool, rdb *redis.Client, store objst
 	employeeDeps := employee.Deps{Pool: pool, Events: publisher, Verifier: verifier, PII: piiCipher}
 	leaveDeps := leave.Deps{Pool: pool, Events: publisher, Verifier: verifier}
 	auditDeps := audit.Deps{Pool: pool, Verifier: verifier}
-	notificationDeps := notification.Deps{Pool: pool, Verifier: verifier}
+	notificationDeps := notification.Deps{Pool: pool, Verifier: verifier, SMTP: cfg.SMTP}
 
 	var handlers []registrar
 	for _, b := range []func() (registrar, error){

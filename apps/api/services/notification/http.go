@@ -216,7 +216,11 @@ func (h *HTTPHandler) sendNotification(w http.ResponseWriter, r *http.Request) {
 	}
 	receipts := make([]receipt, len(res.NotificationIDs))
 	for i, id := range res.NotificationIDs {
-		receipts[i] = receipt{NotificationID: id, Channel: channels[i].String(), Status: domain.NotificationStatusPending.String()}
+		status := domain.NotificationStatusPending.String()
+		if len(res.Statuses) == len(res.NotificationIDs) {
+			status = res.Statuses[i]
+		}
+		receipts[i] = receipt{NotificationID: id, Channel: channels[i].String(), Status: status}
 	}
 	if len(receipts) > 0 {
 		w.Header().Set("Location", "/api/v1/notifications/"+receipts[0].NotificationID)
