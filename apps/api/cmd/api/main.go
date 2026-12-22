@@ -19,6 +19,7 @@ import (
 	"github.com/Briyantama/stery-kit/go/events"
 	"github.com/Briyantama/stery-kit/go/httpx"
 	"github.com/Briyantama/stery-kit/go/objstore"
+	"github.com/Briyantama/stery-kit/go/ratelimit"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 
@@ -27,6 +28,7 @@ import (
 
 const (
 	eventStream       = "hris:events"
+	globalLimit       = 300 // requests per minute per client IP
 	connectTimeout    = 10 * time.Second
 	shutdownTimeout   = 30 * time.Second
 	readHeaderTimeout = 5 * time.Second
@@ -105,9 +107,10 @@ func run(ctx context.Context, getenv func(string) string) error {
 	}
 
 	mux := newMux(handlers...)
+	global := ratelimit.Middleware(rdb, "hris:ratelimit:global:", globalLimit, time.Minute, ratelimit.ClientIP)
 	srv := &http.Server{
 		Addr:              ":" + cfg.Port,
-		Handler:           httpx.TrustedProxies(cfg.TrustedProxies)(httpx.RequestID(mux)),
+		Handler:           httpx.TrustedProxies(cfg.TrustedProxies)(httpx.RequestID(global(mux))),
 		ReadHeaderTimeout: readHeaderTimeout,
 		ReadTimeout:       readTimeout,
 		WriteTimeout:      writeTimeout,
