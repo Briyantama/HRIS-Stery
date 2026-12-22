@@ -51,7 +51,7 @@ func TestEmployeeRepository_PIIEncryption(t *testing.T) {
 	if err := deptRepo.Create(ctx, dept); err != nil {
 		t.Fatalf("create department: %v", err)
 	}
-	pos, err := domain.NewPosition(tenantID, "Software Engineer", "staff")
+	pos, err := domain.NewPosition(tenantID, "Software Engineer", domain.LevelSenior)
 	if err != nil {
 		t.Fatal(err)
 	}
