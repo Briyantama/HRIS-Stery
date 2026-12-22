@@ -39,8 +39,20 @@ func TestConsumers_RecordOnceAndRetryOnFailure(t *testing.T) {
 			t.Fatalf("handler: %v", err)
 		}
 	}
+	// The test connects as hris_app, so reads need the tenant set like the service does.
+	asTenant := func(query string, dest ...any) error {
+		tx, err := pool.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if _, err := tx.Exec(ctx, `SELECT set_config('app.tenant_id', $1, true)`, tenant); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, query, tenant).Scan(dest...)
+	}
 	var n int
-	if err := pool.QueryRow(ctx, `SELECT COUNT(*) FROM audit.entries WHERE tenant_id = $1 AND action = 'EMPLOYEE_CREATED'`, tenant).Scan(&n); err != nil || n != 1 {
+	if err := asTenant(`SELECT COUNT(*) FROM audit.entries WHERE tenant_id = $1 AND action = 'EMPLOYEE_CREATED'`, &n); err != nil || n != 1 {
 		t.Fatalf("entries = %d, err = %v; want 1", n, err)
 	}
 
@@ -50,7 +62,7 @@ func TestConsumers_RecordOnceAndRetryOnFailure(t *testing.T) {
 		t.Fatalf("event without actor_id: %v", err)
 	}
 	var actor string
-	if err := pool.QueryRow(ctx, `SELECT actor_id FROM audit.entries WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 1`, tenant).Scan(&actor); err != nil || actor != "system" {
+	if err := asTenant(`SELECT actor_id FROM audit.entries WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 1`, &actor); err != nil || actor != "system" {
 		t.Fatalf("actor = %q, err = %v; want system", actor, err)
 	}
 }

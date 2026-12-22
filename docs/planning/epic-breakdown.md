@@ -60,7 +60,7 @@ flowchart TD
 | `[S3.8]` | One Go module, REST /api/v1 | FR-HRS-01.2, SEC.5 | 01 |
 | `[S3.9]` | Remove Laravel gateway and legacy services | FR-HRS-01.2 | 01 |
 | `[S3.10]` | Migrations fixed and moved to goose | FR-HRS-SEC.1, 03.1 | SEC |
-| `[S3.11]` | Opaque session, pgx, RustFS-compatible objstore, static SPA | FR-HRS-SEC.4, 07.1 | SEC |
+| `[S3.11]` | pgx, RustFS-compatible objstore (opaque session and static SPA dropped, ADR-0007) | FR-HRS-SEC.4, 07.1 | SEC |
 | `[S3.12]` | Defer payroll, tax, recruitment, performance (ADR-0004) | FR-HRS-08.1 | 08 |
 | `[S3.13]` | Fix refresh-token rotation race | FR-HRS-01.4 | 01 |
 | `[S3.14]` | Fix document authorization | FR-HRS-07.3, 07.4, 07.7 | 07 |
