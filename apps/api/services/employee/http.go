@@ -26,6 +26,9 @@ type (
 	createEmployeeCommand interface {
 		Handle(context.Context, commands.CreateEmployeeCommand) (*commands.CreateEmployeeResult, error)
 	}
+	updateEmployeeCommand interface {
+		Handle(context.Context, commands.UpdateEmployeeCommand) (*commands.UpdateEmployeeResult, error)
+	}
 	terminateEmployeeCommand interface {
 		Handle(context.Context, commands.TerminateEmployeeCommand) (*commands.TerminateEmployeeResult, error)
 	}
@@ -41,6 +44,9 @@ type (
 	listEmployeesQuery interface {
 		Handle(context.Context, queries.ListEmployeesQuery) (*queries.ListEmployeesResult, error)
 	}
+	getOrgChartQuery interface {
+		Handle(context.Context, queries.GetOrgChartQuery) (*queries.GetOrgChartResult, error)
+	}
 	listDepartmentsQuery interface {
 		Handle(context.Context, queries.ListDepartmentsQuery) (*queries.ListDepartmentsResult, error)
 	}
@@ -52,11 +58,13 @@ type (
 // HTTPHandler serves the employee, department and position routes.
 type HTTPHandler struct {
 	createEmployee    createEmployeeCommand
+	updateEmployee    updateEmployeeCommand
 	terminateEmployee terminateEmployeeCommand
 	createDepartment  createDepartmentCommand
 	createPosition    createPositionCommand
 	getEmployee       getEmployeeQuery
 	listEmployees     listEmployeesQuery
+	getOrgChart       getOrgChartQuery
 	listDepartments   listDepartmentsQuery
 	listPositions     listPositionsQuery
 	verifier          authn.Verifier
@@ -65,22 +73,26 @@ type HTTPHandler struct {
 // NewHTTPHandler wires the use cases behind the HTTP routes. verifier authenticates every route.
 func NewHTTPHandler(
 	createEmployee createEmployeeCommand,
+	updateEmployee updateEmployeeCommand,
 	terminateEmployee terminateEmployeeCommand,
 	createDepartment createDepartmentCommand,
 	createPosition createPositionCommand,
 	getEmployee getEmployeeQuery,
 	listEmployees listEmployeesQuery,
+	getOrgChart getOrgChartQuery,
 	listDepartments listDepartmentsQuery,
 	listPositions listPositionsQuery,
 	verifier authn.Verifier,
 ) *HTTPHandler {
 	return &HTTPHandler{
 		createEmployee:    createEmployee,
+		updateEmployee:    updateEmployee,
 		terminateEmployee: terminateEmployee,
 		createDepartment:  createDepartment,
 		createPosition:    createPosition,
 		getEmployee:       getEmployee,
 		listEmployees:     listEmployees,
+		getOrgChart:       getOrgChart,
 		listDepartments:   listDepartments,
 		listPositions:     listPositions,
 		verifier:          verifier,
@@ -94,8 +106,10 @@ func (h *HTTPHandler) Register(mux *http.ServeMux) {
 		return authn.Authenticate(h.verifier)(authn.WithRole(roleHRAdmin)(f))
 	}
 	mux.Handle("GET /api/v1/employees", authed(h.handleListEmployees))
+	mux.Handle("GET /api/v1/employees/org-chart", authed(h.handleGetOrgChart))
 	mux.Handle("GET /api/v1/employees/{id}", authed(h.handleGetEmployee))
 	mux.Handle("POST /api/v1/employees", admin(h.handleCreateEmployee))
+	mux.Handle("PATCH /api/v1/employees/{id}", admin(h.handleUpdateEmployee))
 	mux.Handle("POST /api/v1/employees/{id}/terminate", admin(h.handleTerminateEmployee))
 	mux.Handle("GET /api/v1/departments", authed(h.handleListDepartments))
 	mux.Handle("POST /api/v1/departments", admin(h.handleCreateDepartment))
@@ -112,6 +126,9 @@ type createEmployeeBody struct {
 	DepartmentID string `json:"department_id"`
 	PositionID   string `json:"position_id"`
 	ManagerID    string `json:"manager_id"`
+	BirthDate    string `json:"birth_date"`
+	NationalID   string `json:"national_id"`
+	TaxID        string `json:"tax_id"`
 }
 
 type employeeCreated struct {
@@ -139,6 +156,9 @@ func (h *HTTPHandler) handleCreateEmployee(w http.ResponseWriter, r *http.Reques
 		DepartmentID: body.DepartmentID,
 		PositionID:   body.PositionID,
 		ManagerID:    body.ManagerID,
+		BirthDate:    body.BirthDate,
+		NationalID:   body.NationalID,
+		TaxID:        body.TaxID,
 		ActorID:      claims.UserID,
 	})
 	if err != nil {
@@ -157,6 +177,9 @@ type employeeDetail struct {
 	Email           string  `json:"email"`
 	FullName        string  `json:"full_name"`
 	Phone           string  `json:"phone"`
+	BirthDate       *string `json:"birth_date"`
+	NationalID      string  `json:"national_id"`
+	TaxID           string  `json:"tax_id"`
 	DepartmentID    string  `json:"department_id"`
 	PositionID      string  `json:"position_id"`
 	ManagerID       *string `json:"manager_id"`
@@ -183,6 +206,7 @@ func (h *HTTPHandler) handleGetEmployee(w http.ResponseWriter, r *http.Request) 
 	}
 	d := employeeDetail{
 		ID: res.ID, Email: res.Email, FullName: res.FullName, Phone: res.Phone,
+		BirthDate: res.BirthDate, NationalID: res.NationalID, TaxID: res.TaxID,
 		DepartmentID: res.DepartmentID, PositionID: res.PositionID, ManagerID: res.ManagerID,
 		Status: res.Status, ContractType: res.ContractType,
 		JoinDate: unixToRFC3339(res.JoinDate), CreatedAt: unixToRFC3339(res.CreatedAt), UpdatedAt: unixToRFC3339(res.UpdatedAt),
@@ -192,6 +216,83 @@ func (h *HTTPHandler) handleGetEmployee(w http.ResponseWriter, r *http.Request) 
 		d.TerminationDate = &t
 	}
 	httpx.WriteSuccess(w, http.StatusOK, d)
+}
+
+type updateEmployeeBody struct {
+	FullName     *string `json:"full_name"`
+	Phone        *string `json:"phone"`
+	Gender       *string `json:"gender"`
+	BirthDate    *string `json:"birth_date"`
+	NationalID   *string `json:"national_id"`
+	TaxID        *string `json:"tax_id"`
+	DepartmentID *string `json:"department_id"`
+	PositionID   *string `json:"position_id"`
+	ManagerID    *string `json:"manager_id"`
+	Status       *string `json:"status"`
+	ContractType *string `json:"contract_type"`
+}
+
+func (h *HTTPHandler) handleUpdateEmployee(w http.ResponseWriter, r *http.Request) {
+	claims, ok := claimsOf(w, r)
+	if !ok {
+		return
+	}
+	var body updateEmployeeBody
+	if !httpx.DecodeJSON(w, r, &body, maxBody) {
+		return
+	}
+	res, err := h.updateEmployee.Handle(r.Context(), commands.UpdateEmployeeCommand{
+		TenantID:     claims.TenantID,
+		EmployeeID:   r.PathValue("id"),
+		FullName:     body.FullName,
+		Phone:        body.Phone,
+		Gender:       body.Gender,
+		BirthDate:    body.BirthDate,
+		NationalID:   body.NationalID,
+		TaxID:        body.TaxID,
+		DepartmentID: body.DepartmentID,
+		PositionID:   body.PositionID,
+		ManagerID:    body.ManagerID,
+		Status:       body.Status,
+		ContractType: body.ContractType,
+		ActorID:      claims.UserID,
+	})
+	if err != nil {
+		fail(w, r, err, "cannot update terminated employee")
+		return
+	}
+	d := employeeDetail{
+		ID: res.ID, Email: res.Email, FullName: res.FullName, Phone: res.Phone,
+		BirthDate: res.BirthDate, NationalID: res.NationalID, TaxID: res.TaxID,
+		DepartmentID: res.DepartmentID, PositionID: res.PositionID, ManagerID: res.ManagerID,
+		Status: res.Status, ContractType: res.ContractType,
+		JoinDate: unixToRFC3339(res.JoinDate), CreatedAt: unixToRFC3339(res.CreatedAt), UpdatedAt: unixToRFC3339(res.UpdatedAt),
+	}
+	if res.TerminationDate != nil {
+		t := unixToRFC3339(*res.TerminationDate)
+		d.TerminationDate = &t
+	}
+	httpx.WriteSuccess(w, http.StatusOK, d)
+}
+
+type orgChartResponse struct {
+	Roots []*queries.OrgNode `json:"roots"`
+}
+
+func (h *HTTPHandler) handleGetOrgChart(w http.ResponseWriter, r *http.Request) {
+	claims, ok := claimsOf(w, r)
+	if !ok {
+		return
+	}
+	res, err := h.getOrgChart.Handle(r.Context(), queries.GetOrgChartQuery{
+		TenantID: claims.TenantID,
+		RootID:   r.URL.Query().Get("root_id"),
+	})
+	if err != nil {
+		fail(w, r, err, "")
+		return
+	}
+	httpx.WriteSuccess(w, http.StatusOK, orgChartResponse{Roots: res.Roots})
 }
 
 type employeeSummary struct {

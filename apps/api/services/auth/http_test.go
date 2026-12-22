@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/Briyantama/stery-kit/go/authn"
+	"github.com/alicebob/miniredis/v2"
+	"github.com/redis/go-redis/v9"
 
 	"github.com/Briyantama/HRIS-Stery/services/auth"
 	"github.com/Briyantama/HRIS-Stery/services/auth/application/commands"
@@ -180,5 +182,33 @@ func TestStatusCodes(t *testing.T) {
 				t.Errorf("500 leaked detail: %s", rec.Body)
 			}
 		})
+	}
+}
+
+func TestLoginRateLimit(t *testing.T) {
+	mr := miniredis.RunT(t)
+	rdb := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+	t.Cleanup(func() { _ = rdb.Close() })
+
+	s := &stub{}
+	mux := http.NewServeMux()
+	auth.NewHTTPHandler(s, refreshStub{s}, revokeStub{s}, registerStub{s}, permStub{s}, stubVerifier{}).
+		WithRateLimit(rdb).
+		Register(mux)
+
+	body := `{"email":"a@b.c","password":"x","tenant_slug":"acme"}`
+	for i := range 10 {
+		rec := do(mux, "POST", "/api/v1/auth/login", "", body)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("request %d = %d, want 200; body %s", i+1, rec.Code, rec.Body)
+		}
+	}
+
+	rec := do(mux, "POST", "/api/v1/auth/login", "", body)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("11th request = %d, want 429; body %s", rec.Code, rec.Body)
+	}
+	if rec.Header().Get("Retry-After") == "" {
+		t.Errorf("429 response missing Retry-After header")
 	}
 }

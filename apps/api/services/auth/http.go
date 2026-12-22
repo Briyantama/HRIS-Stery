@@ -7,9 +7,12 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/Briyantama/stery-kit/go/authn"
 	"github.com/Briyantama/stery-kit/go/httpx"
+	"github.com/Briyantama/stery-kit/go/ratelimit"
+	"github.com/redis/go-redis/v9"
 
 	"github.com/Briyantama/HRIS-Stery/services/auth/application/commands"
 	"github.com/Briyantama/HRIS-Stery/services/auth/application/queries"
@@ -45,6 +48,7 @@ type HTTPHandler struct {
 	register    registrar
 	permissions permissionLister
 	verifier    authn.Verifier
+	rdb         *redis.Client
 }
 
 // NewHTTPHandler wires the handlers; verifier guards every route that is not public.
@@ -52,12 +56,24 @@ func NewHTTPHandler(login loginer, refresh refresher, revoke revoker, register r
 	return &HTTPHandler{login: login, refresh: refresh, revoke: revoke, register: register, permissions: permissions, verifier: verifier}
 }
 
+// WithRateLimit enables per-IP rate limiting on the public auth routes.
+func (h *HTTPHandler) WithRateLimit(rdb *redis.Client) *HTTPHandler {
+	h.rdb = rdb
+	return h
+}
+
 // Register mounts the routes. login, refresh and register are public: the credential is in the body.
 func (h *HTTPHandler) Register(mux *http.ServeMux) {
 	authed := authn.Authenticate(h.verifier)
-	mux.HandleFunc("POST /api/v1/auth/login", h.handleLogin)
-	mux.HandleFunc("POST /api/v1/auth/refresh", h.handleRefresh)
-	mux.HandleFunc("POST /api/v1/auth/register", h.handleRegister)
+	limit := func(prefix string, max int, fn http.HandlerFunc) http.Handler {
+		if h.rdb == nil {
+			return fn
+		}
+		return ratelimit.Middleware(h.rdb, prefix, max, time.Minute, ratelimit.ClientIP)(fn)
+	}
+	mux.Handle("POST /api/v1/auth/login", limit("hris:ratelimit:auth:login:", 10, h.handleLogin))
+	mux.Handle("POST /api/v1/auth/refresh", limit("hris:ratelimit:auth:refresh:", 30, h.handleRefresh))
+	mux.Handle("POST /api/v1/auth/register", limit("hris:ratelimit:auth:register:", 10, h.handleRegister))
 	mux.Handle("POST /api/v1/auth/logout", authed(http.HandlerFunc(h.handleLogout)))
 	mux.Handle("GET /api/v1/auth/permissions/{user_id}", authed(http.HandlerFunc(h.handlePermissions)))
 }

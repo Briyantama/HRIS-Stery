@@ -348,6 +348,59 @@ func (e *Employee) SetPhoneNumber(phone string) error {
 	return nil
 }
 
+// UpdateProfile updates the employee's mutable profile fields.
+func (e *Employee) UpdateProfile(
+	fullName, phone string,
+	gender Gender,
+	departmentID DepartmentID,
+	positionID PositionID,
+	managerID *EmployeeID,
+	contractType ContractType,
+) error {
+	if e.IsTerminated() {
+		return fmt.Errorf("%w: cannot update terminated employee", ErrConflict)
+	}
+	if fullName == "" {
+		return fmt.Errorf("%w: full name is required", ErrInvalid)
+	}
+	if !gender.IsValid() {
+		return fmt.Errorf("%w: invalid gender: %s", ErrInvalid, gender)
+	}
+	if departmentID.IsZero() {
+		return fmt.Errorf("%w: department is required", ErrInvalid)
+	}
+	if positionID.IsZero() {
+		return fmt.Errorf("%w: position is required", ErrInvalid)
+	}
+	if managerID != nil && managerID.Equals(e.id) {
+		return fmt.Errorf("%w: employee cannot be their own manager", ErrInvalid)
+	}
+	if !contractType.IsValid() {
+		return fmt.Errorf("%w: invalid contract type: %s", ErrInvalid, contractType)
+	}
+	e.fullName = fullName
+	e.phone = phone
+	e.gender = gender
+	e.departmentID = departmentID
+	e.positionID = positionID
+	e.managerID = managerID
+	e.contractType = contractType
+	e.updatedAt = time.Now().UTC()
+	return nil
+}
+
+// SetPII updates the employee's personal identification fields.
+func (e *Employee) SetPII(birthDate *time.Time, nationalID, taxID string) error {
+	if e.IsTerminated() {
+		return fmt.Errorf("%w: cannot update terminated employee", ErrConflict)
+	}
+	e.birthDate = birthDate
+	e.nationalID = nationalID
+	e.taxID = taxID
+	e.updatedAt = time.Now().UTC()
+	return nil
+}
+
 // validateEmail checks email format.
 func validateEmail(email string) error {
 	if _, err := mail.ParseAddress(email); err != nil {

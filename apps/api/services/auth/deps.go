@@ -41,12 +41,16 @@ func Build(d Deps) (*HTTPHandler, error) {
 	roles := postgres.NewRoleRepository(d.Pool)
 	perms := postgres.NewPermissionRepository(d.Pool)
 
-	return NewHTTPHandler(
+	h := NewHTTPHandler(
 		commands.NewLoginHandler(tenants, users, tokens, pub),
 		commands.NewRefreshTokenHandler(tenants, users, tokens),
 		commands.NewRevokeTokenHandler(tokens),
 		commands.NewRegisterTenantHandler(tenants, users, roles, perms, tokens, pub),
 		queries.NewGetPermissionsHandler(users, roles, perms),
 		d.Verifier,
-	), nil
+	)
+	if d.Redis != nil {
+		h.WithRateLimit(d.Redis)
+	}
+	return h, nil
 }

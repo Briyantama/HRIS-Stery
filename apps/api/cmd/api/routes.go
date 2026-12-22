@@ -8,6 +8,7 @@ import (
 	"github.com/Briyantama/stery-kit/go/events"
 	"github.com/Briyantama/stery-kit/go/health"
 	"github.com/Briyantama/stery-kit/go/objstore"
+	"github.com/Briyantama/stery-kit/go/piicrypt"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
@@ -33,7 +34,15 @@ func build(cfg config.Config, pool *pgxpool.Pool, rdb *redis.Client, store objst
 	verifier := authn.NewRSAVerifier(pub, nil)
 	publisher := events.NewPublisher(rdb, eventStream)
 
-	employeeDeps := employee.Deps{Pool: pool, Events: publisher, Verifier: verifier}
+	var piiCipher *piicrypt.Cipher
+	if len(cfg.PIIKey) > 0 {
+		piiCipher, err = piicrypt.New(piicrypt.Config{Key: cfg.PIIKey, BlindSalt: cfg.PIIBlindSalt})
+		if err != nil {
+			return nil, nil, fmt.Errorf("pii cipher: %w", err)
+		}
+	}
+
+	employeeDeps := employee.Deps{Pool: pool, Events: publisher, Verifier: verifier, PII: piiCipher}
 	leaveDeps := leave.Deps{Pool: pool, Events: publisher, Verifier: verifier}
 	auditDeps := audit.Deps{Pool: pool, Verifier: verifier}
 	notificationDeps := notification.Deps{Pool: pool, Verifier: verifier}

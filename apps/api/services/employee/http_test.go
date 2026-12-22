@@ -30,8 +30,10 @@ func (v verifier) Verify(_ context.Context, token string) (authn.Claims, error) 
 type stub struct {
 	err       error
 	created   commands.CreateEmployeeCommand
+	updated   commands.UpdateEmployeeCommand
 	terminate commands.TerminateEmployeeCommand
 	list      queries.ListEmployeesQuery
+	orgChart  queries.GetOrgChartQuery
 }
 
 type createEmp struct{ s *stub }
@@ -39,6 +41,13 @@ type createEmp struct{ s *stub }
 func (c createEmp) Handle(_ context.Context, cmd commands.CreateEmployeeCommand) (*commands.CreateEmployeeResult, error) {
 	c.s.created = cmd
 	return &commands.CreateEmployeeResult{EmployeeID: "emp-9", Email: cmd.Email}, c.s.err
+}
+
+type updateEmp struct{ s *stub }
+
+func (u updateEmp) Handle(_ context.Context, cmd commands.UpdateEmployeeCommand) (*commands.UpdateEmployeeResult, error) {
+	u.s.updated = cmd
+	return &commands.UpdateEmployeeResult{ID: cmd.EmployeeID, FullName: "Updated"}, u.s.err
 }
 
 type terminateEmp struct{ s *stub }
@@ -73,6 +82,13 @@ func (l listEmp) Handle(_ context.Context, q queries.ListEmployeesQuery) (*queri
 	return &queries.ListEmployeesResult{Employees: []*queries.EmployeeSummary{{ID: "emp-1"}}, Total: 41}, l.s.err
 }
 
+type orgChart struct{ s *stub }
+
+func (o orgChart) Handle(_ context.Context, q queries.GetOrgChartQuery) (*queries.GetOrgChartResult, error) {
+	o.s.orgChart = q
+	return &queries.GetOrgChartResult{Roots: []*queries.OrgNode{{ID: "emp-1", FullName: "CEO", Reports: []*queries.OrgNode{}}}}, o.s.err
+}
+
 type listDept struct{ s *stub }
 
 func (l listDept) Handle(context.Context, queries.ListDepartmentsQuery) (*queries.ListDepartmentsResult, error) {
@@ -90,7 +106,7 @@ func newServer(s *stub) http.Handler {
 		"employee": {UserID: "u-1", TenantID: "tenant-claim", Roles: []string{"employee"}},
 		"admin":    {UserID: "u-admin", TenantID: "tenant-claim", Roles: []string{"hr_admin"}},
 	}
-	h := employee.NewHTTPHandler(createEmp{s}, terminateEmp{s}, createDept{s}, createPos{s}, getEmp{s}, listEmp{s}, listDept{s}, listPos{s}, v)
+	h := employee.NewHTTPHandler(createEmp{s}, updateEmp{s}, terminateEmp{s}, createDept{s}, createPos{s}, getEmp{s}, listEmp{s}, orgChart{s}, listDept{s}, listPos{s}, v)
 	mux := http.NewServeMux()
 	h.Register(mux)
 	return mux
@@ -120,9 +136,11 @@ func TestAuthGates(t *testing.T) {
 		{"GET", "/api/v1/employees", "", "", 401},
 		{"GET", "/api/v1/employees", "nope", "", 401},
 		{"POST", "/api/v1/employees", "employee", createBody, 403},
+		{"PATCH", "/api/v1/employees/emp-1", "employee", `{"full_name":"X"}`, 403},
 		{"POST", "/api/v1/employees/emp-1/terminate", "employee", "", 403},
 		{"POST", "/api/v1/departments", "employee", `{"name":"x"}`, 403},
 		{"POST", "/api/v1/positions", "employee", `{"title":"x"}`, 403},
+		{"GET", "/api/v1/employees/org-chart", "employee", "", 200},
 		{"GET", "/api/v1/departments", "employee", "", 200},
 	}
 	for _, c := range cases {
@@ -207,5 +225,38 @@ func TestTerminateDate(t *testing.T) {
 	}
 	if rec := do(srv, "POST", "/api/v1/employees/emp-1/terminate", "admin", `{"termination_date":"31/12/2026"}`); rec.Code != 422 {
 		t.Fatalf("bad date: got %d", rec.Code)
+	}
+}
+
+func TestUpdateEmployee(t *testing.T) {
+	s := &stub{}
+	srv := newServer(s)
+
+	rec := do(srv, "PATCH", "/api/v1/employees/emp-1", "admin", `{"full_name":"New Name","birth_date":"1990-01-01"}`)
+	if rec.Code != 200 {
+		t.Fatalf("got %d %s", rec.Code, rec.Body)
+	}
+	if s.updated.TenantID != "tenant-claim" || s.updated.EmployeeID != "emp-1" || s.updated.ActorID != "u-admin" {
+		t.Fatalf("identity: %+v", s.updated)
+	}
+	if s.updated.FullName == nil || *s.updated.FullName != "New Name" || s.updated.BirthDate == nil || *s.updated.BirthDate != "1990-01-01" {
+		t.Fatalf("fields: %+v", s.updated)
+	}
+	if rec := do(srv, "PATCH", "/api/v1/employees/emp-1", "admin", `{bad`); rec.Code != 400 {
+		t.Errorf("bad json: got %d", rec.Code)
+	}
+	if rec := do(newServer(&stub{err: domain.ErrConflict}), "PATCH", "/api/v1/employees/emp-1", "admin", `{"full_name":"X"}`); rec.Code != 409 {
+		t.Errorf("conflict: got %d", rec.Code)
+	}
+}
+
+func TestGetOrgChart(t *testing.T) {
+	s := &stub{}
+	rec := do(newServer(s), "GET", "/api/v1/employees/org-chart?root_id=emp-1", "employee", "")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"roots"`) {
+		t.Fatalf("got %d %s", rec.Code, rec.Body)
+	}
+	if s.orgChart.TenantID != "tenant-claim" || s.orgChart.RootID != "emp-1" {
+		t.Fatalf("query: %+v", s.orgChart)
 	}
 }
