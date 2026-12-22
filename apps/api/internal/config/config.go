@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"github.com/Briyantama/stery-kit/go/piicrypt"
 )
 
 const (
@@ -73,6 +75,10 @@ type Config struct {
 	// TrustedProxies are the reverse proxies whose X-Forwarded-For is believed. Empty means the
 	// connection address is always used.
 	TrustedProxies []netip.Prefix
+
+	// PIIKey and PIIBlindSalt configure field-level encryption for employee PII. Empty disables encryption.
+	PIIKey       []byte
+	PIIBlindSalt []byte
 }
 
 // Load reads and validates the configuration, reporting every problem at once.
@@ -185,6 +191,21 @@ func Load(getenv func(string) string) (Config, error) {
 		cfg.TrustedProxies = proxies
 	}
 
+	if rawKey := getenv("PII_ENCRYPTION_KEY"); rawKey != "" {
+		key, err := piicrypt.ParseKey(rawKey)
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("PII_ENCRYPTION_KEY must be base64 of %d bytes", piicrypt.KeySize))
+		} else {
+			cfg.PIIKey = key
+		}
+		salt := getenv("PII_BLIND_INDEX_SALT")
+		if len(salt) < piicrypt.MinSaltSize {
+			problems = append(problems, fmt.Sprintf("PII_BLIND_INDEX_SALT must be at least %d bytes when PII_ENCRYPTION_KEY is set", piicrypt.MinSaltSize))
+		} else {
+			cfg.PIIBlindSalt = []byte(salt)
+		}
+	}
+
 	if len(problems) > 0 {
 		return Config{}, errors.New("invalid configuration: " + strings.Join(problems, "; "))
 	}
@@ -254,7 +275,7 @@ func normalizeBaseURL(raw string) (string, bool) {
 // String summarizes the configuration with every secret redacted.
 func (c Config) String() string {
 	return fmt.Sprintf(
-		"Config{port=:%s logLevel=%s redis=%s s3=%s/%s smtpHost=%s smtpPort=%d templates=%s trustedProxies=%d authKeys=[redacted] database=[redacted] redisPassword=[redacted] smtpPassword=[redacted] s3Secret=[redacted]}",
+		"Config{port=:%s logLevel=%s redis=%s s3=%s/%s smtpHost=%s smtpPort=%d templates=%s trustedProxies=%d authKeys=[redacted] database=[redacted] redisPassword=[redacted] smtpPassword=[redacted] s3Secret=[redacted] piiKey=[redacted] piiBlindSalt=[redacted]}",
 		c.Port, c.LogLevel, c.RedisAddr, c.S3.Endpoint, c.S3.Bucket, c.SMTP.Host, c.SMTP.Port, c.EmailTemplatesDir, len(c.TrustedProxies),
 	)
 }

@@ -1,6 +1,7 @@
 package config_test
 
 import (
+	"encoding/base64"
 	"strings"
 	"testing"
 
@@ -95,4 +96,52 @@ func TestLoad_trustedProxies(t *testing.T) {
 	if err != nil || len(cfg.TrustedProxies) != 2 {
 		t.Fatalf("proxies = %v, err = %v", cfg.TrustedProxies, err)
 	}
+}
+
+func TestLoad_piiEncryption(t *testing.T) {
+	validKey := base64.StdEncoding.EncodeToString([]byte("0123456789abcdef0123456789abcdef"))
+	validSalt := "super-secret-blind-salt"
+
+	t.Run("valid key and salt", func(t *testing.T) {
+		env := validEnv()
+		env["PII_ENCRYPTION_KEY"] = validKey
+		env["PII_BLIND_INDEX_SALT"] = validSalt
+		cfg, err := load(env)
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if len(cfg.PIIKey) != 32 || string(cfg.PIIBlindSalt) != validSalt {
+			t.Fatalf("got key len %d salt %q", len(cfg.PIIKey), cfg.PIIBlindSalt)
+		}
+		s := cfg.String()
+		if strings.Contains(s, validKey) || strings.Contains(s, validSalt) {
+			t.Errorf("String() leaks PII secrets: %s", s)
+		}
+	})
+
+	t.Run("bad key", func(t *testing.T) {
+		env := validEnv()
+		env["PII_ENCRYPTION_KEY"] = "not-32-bytes"
+		env["PII_BLIND_INDEX_SALT"] = validSalt
+		_, err := load(env)
+		if err == nil || !strings.Contains(err.Error(), "PII_ENCRYPTION_KEY") {
+			t.Fatalf("err = %v, want PII_ENCRYPTION_KEY", err)
+		}
+		if strings.Contains(err.Error(), "not-32-bytes") {
+			t.Errorf("error leaks key: %v", err)
+		}
+	})
+
+	t.Run("short salt", func(t *testing.T) {
+		env := validEnv()
+		env["PII_ENCRYPTION_KEY"] = validKey
+		env["PII_BLIND_INDEX_SALT"] = "short"
+		_, err := load(env)
+		if err == nil || !strings.Contains(err.Error(), "PII_BLIND_INDEX_SALT") {
+			t.Fatalf("err = %v, want PII_BLIND_INDEX_SALT", err)
+		}
+		if strings.Contains(err.Error(), "short") {
+			t.Errorf("error leaks salt: %v", err)
+		}
+	})
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/Briyantama/HRIS-Stery/services/employee/application"
 	"github.com/Briyantama/HRIS-Stery/services/employee/domain"
@@ -19,6 +20,9 @@ type CreateEmployeeCommand struct {
 	DepartmentID string
 	PositionID   string
 	ManagerID    string
+	BirthDate    string // optional YYYY-MM-DD
+	NationalID   string
+	TaxID        string
 	ActorID      string
 }
 
@@ -75,6 +79,14 @@ func (h *CreateEmployeeHandler) Handle(ctx context.Context, cmd CreateEmployeeCo
 	if err != nil {
 		return nil, fmt.Errorf("%w: position_id: %w", domain.ErrInvalid, err)
 	}
+	var birthDate *time.Time
+	if cmd.BirthDate != "" {
+		t, err := time.Parse(time.DateOnly, cmd.BirthDate)
+		if err != nil {
+			return nil, fmt.Errorf("%w: birth_date must be YYYY-MM-DD", domain.ErrInvalid)
+		}
+		birthDate = &t
+	}
 
 	// A missing department or position is a bad reference in the request, not a missing resource.
 	if _, err = h.departmentRepo.GetByID(ctx, tenantID, departmentID); err != nil {
@@ -126,6 +138,11 @@ func (h *CreateEmployeeHandler) Handle(ctx context.Context, cmd CreateEmployeeCo
 	if managerID != nil {
 		if err = employee.SetManager(managerID); err != nil {
 			return nil, fmt.Errorf("%w: %w", domain.ErrInvalid, err)
+		}
+	}
+	if birthDate != nil || cmd.NationalID != "" || cmd.TaxID != "" {
+		if err = employee.SetPII(birthDate, cmd.NationalID, cmd.TaxID); err != nil {
+			return nil, err
 		}
 	}
 

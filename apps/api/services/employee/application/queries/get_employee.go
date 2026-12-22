@@ -3,6 +3,7 @@ package queries
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/Briyantama/HRIS-Stery/services/employee/domain"
 )
@@ -19,6 +20,9 @@ type GetEmployeeResult struct {
 	Email           string
 	FullName        string
 	Phone           string
+	BirthDate       *string // YYYY-MM-DD
+	NationalID      string
+	TaxID           string
 	DepartmentID    string
 	PositionID      string
 	ManagerID       *string
@@ -66,6 +70,8 @@ func (h *GetEmployeeHandler) Handle(ctx context.Context, query GetEmployeeQuery)
 		Email:        employee.Email(),
 		FullName:     employee.FullName(),
 		Phone:        employee.Phone(),
+		NationalID:   employee.NationalID(),
+		TaxID:        employee.TaxID(),
 		DepartmentID: employee.DepartmentID().String(),
 		PositionID:   employee.PositionID().String(),
 		Status:       string(employee.Status()),
@@ -76,6 +82,10 @@ func (h *GetEmployeeHandler) Handle(ctx context.Context, query GetEmployeeQuery)
 	}
 
 	// Optional fields
+	if employee.BirthDate() != nil {
+		bd := employee.BirthDate().UTC().Format(time.DateOnly)
+		result.BirthDate = &bd
+	}
 	if employee.ManagerID() != nil {
 		managerIDStr := employee.ManagerID().String()
 		result.ManagerID = &managerIDStr

@@ -9,23 +9,171 @@ import (
 
 	"github.com/Briyantama/HRIS-Stery/services/employee/domain"
 	"github.com/Briyantama/stery-kit/go/pgtenant"
+	"github.com/Briyantama/stery-kit/go/piicrypt"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+const (
+	piiPurposeBirthDate  = "employee.birth_date"
+	piiPurposeNationalID = "employee.national_id"
+	piiPurposeTaxID      = "employee.tax_id"
+
+	employeeSelectCols = `
+			SELECT id, tenant_id, email, COALESCE(phone, ''), full_name, gender, birth_date,
+			       COALESCE(national_id, ''), COALESCE(tax_id, ''),
+			       department_id, position_id, manager_id, status, contract_type, join_date, termination_date, created_at, updated_at
+			FROM employee.employees`
+)
+
 // EmployeeRepository implements domain.EmployeeRepository using PostgreSQL with RLS.
 type EmployeeRepository struct {
 	pool *pgxpool.Pool
+	pii  *piicrypt.Cipher
 }
 
 // NewEmployeeRepository creates a new Postgres employee repository.
-func NewEmployeeRepository(pool *pgxpool.Pool) *EmployeeRepository {
-	return &EmployeeRepository{pool: pool}
+// An optional piicrypt.Cipher enables field-level encryption for birth_date, national_id, and tax_id.
+func NewEmployeeRepository(pool *pgxpool.Pool, pii ...*piicrypt.Cipher) *EmployeeRepository {
+	var cipher *piicrypt.Cipher
+	if len(pii) > 0 {
+		cipher = pii[0]
+	}
+	return &EmployeeRepository{pool: pool, pii: cipher}
+}
+
+func (r *EmployeeRepository) encryptPII(birthDate *time.Time, nationalID, taxID string) (*string, string, string, error) {
+	var bd *string
+	if birthDate != nil {
+		s := birthDate.UTC().Format(time.DateOnly)
+		if r.pii != nil {
+			enc, err := r.pii.Encrypt(piiPurposeBirthDate, s)
+			if err != nil {
+				return nil, "", "", fmt.Errorf("encrypt birth_date: %w", err)
+			}
+			s = enc
+		}
+		bd = &s
+	}
+
+	nid := nationalID
+	if nid != "" && r.pii != nil {
+		enc, err := r.pii.Encrypt(piiPurposeNationalID, nid)
+		if err != nil {
+			return nil, "", "", fmt.Errorf("encrypt national_id: %w", err)
+		}
+		nid = enc
+	}
+
+	tid := taxID
+	if tid != "" && r.pii != nil {
+		enc, err := r.pii.Encrypt(piiPurposeTaxID, tid)
+		if err != nil {
+			return nil, "", "", fmt.Errorf("encrypt tax_id: %w", err)
+		}
+		tid = enc
+	}
+
+	return bd, nid, tid, nil
+}
+
+func (r *EmployeeRepository) decryptPII(birthDateRaw *string, nationalIDRaw, taxIDRaw string) (*time.Time, string, string, error) {
+	var birthDate *time.Time
+	if birthDateRaw != nil && *birthDateRaw != "" {
+		s := *birthDateRaw
+		if r.pii != nil {
+			dec, err := r.pii.Decrypt(piiPurposeBirthDate, s)
+			if err != nil {
+				return nil, "", "", fmt.Errorf("decrypt birth_date: %w", err)
+			}
+			s = dec
+		}
+		t, err := time.Parse(time.DateOnly, s)
+		if err != nil {
+			return nil, "", "", fmt.Errorf("parse birth_date: %w", err)
+		}
+		birthDate = &t
+	}
+
+	nid := nationalIDRaw
+	if nid != "" && r.pii != nil {
+		dec, err := r.pii.Decrypt(piiPurposeNationalID, nid)
+		if err != nil {
+			return nil, "", "", fmt.Errorf("decrypt national_id: %w", err)
+		}
+		nid = dec
+	}
+
+	tid := taxIDRaw
+	if tid != "" && r.pii != nil {
+		dec, err := r.pii.Decrypt(piiPurposeTaxID, tid)
+		if err != nil {
+			return nil, "", "", fmt.Errorf("decrypt tax_id: %w", err)
+		}
+		tid = dec
+	}
+
+	return birthDate, nid, tid, nil
+}
+
+func (r *EmployeeRepository) scanEmployee(scan func(dest ...any) error) (*domain.Employee, error) {
+	var (
+		empID, tenantIDStr, deptID, posID string
+		email, phone, fullName            string
+		gender, status, contract          string
+		managerID                         *string
+		terminationDate                   *time.Time
+		birthDateRaw                      *string
+		nationalIDRaw, taxIDRaw           string
+		joinDate, createdAt, updatedAt    time.Time
+	)
+	if err := scan(
+		&empID, &tenantIDStr, &email, &phone, &fullName, &gender, &birthDateRaw, &nationalIDRaw, &taxIDRaw,
+		&deptID, &posID, &managerID, &status, &contract, &joinDate, &terminationDate, &createdAt, &updatedAt,
+	); err != nil {
+		return nil, err
+	}
+
+	birthDate, nationalID, taxID, err := r.decryptPII(birthDateRaw, nationalIDRaw, taxIDRaw)
+	if err != nil {
+		return nil, err
+	}
+
+	var mid *domain.EmployeeID
+	if managerID != nil {
+		m := domain.MustNewEmployeeID(*managerID)
+		mid = &m
+	}
+
+	emp, err := domain.RehydrateEmployee(
+		domain.MustNewEmployeeID(empID),
+		domain.MustNewTenantID(tenantIDStr),
+		email, phone, fullName,
+		domain.Gender(gender),
+		birthDate,
+		nationalID, taxID,
+		domain.MustNewDepartmentID(deptID),
+		domain.MustNewPositionID(posID),
+		mid,
+		domain.EmploymentStatus(status),
+		domain.ContractType(contract),
+		joinDate,
+		terminationDate,
+		createdAt, updatedAt,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("rehydrate employee: %w", err)
+	}
+	return emp, nil
 }
 
 // Create persists a new employee.
 func (r *EmployeeRepository) Create(ctx context.Context, employee *domain.Employee) error {
+	birthDate, nationalID, taxID, err := r.encryptPII(employee.BirthDate(), employee.NationalID(), employee.TaxID())
+	if err != nil {
+		return err
+	}
 	return pgtenant.WithTenantTx(ctx, r.pool, employee.TenantID().String(), "", func(tx pgx.Tx) error {
 		query := `
 			INSERT INTO employee.employees
@@ -40,9 +188,9 @@ func (r *EmployeeRepository) Create(ctx context.Context, employee *domain.Employ
 			employee.Phone(),
 			employee.FullName(),
 			string(employee.Gender()),
-			employee.BirthDate(),
-			employee.NationalID(),
-			employee.TaxID(),
+			birthDate,
+			nationalID,
+			taxID,
 			employee.DepartmentID().String(),
 			employee.PositionID().String(),
 			managerIDOrNil(employee.ManagerID()),
@@ -66,58 +214,13 @@ func (r *EmployeeRepository) Create(ctx context.Context, employee *domain.Employ
 func (r *EmployeeRepository) GetByID(ctx context.Context, tenantID domain.TenantID, id domain.EmployeeID) (*domain.Employee, error) {
 	var employee *domain.Employee
 	err := pgtenant.WithTenantTx(ctx, r.pool, tenantID.String(), "", func(tx pgx.Tx) error {
-		query := `
-			SELECT id, tenant_id, email, phone, full_name, gender, birth_date, national_id, tax_id,
-			       department_id, position_id, manager_id, status, contract_type, join_date, termination_date, created_at, updated_at
-			FROM employee.employees
-			WHERE id = $1
-		`
-		var (
-			empID, deptID, posID           string
-			email, phone, fullName         string
-			gender, status, contract       string
-			managerID                      *string
-			terminationDate                *time.Time
-			birthDate                      *time.Time
-			nationalID, taxID              string
-			joinDate, createdAt, updatedAt time.Time
-		)
-		rowErr := tx.QueryRow(ctx, query, id.String()).Scan(
-			&empID, &tenantID, &email, &phone, &fullName, &gender, &birthDate, &nationalID, &taxID,
-			&deptID, &posID, &managerID, &status, &contract, &joinDate, &terminationDate, &createdAt, &updatedAt,
-		)
-		if rowErr == pgx.ErrNoRows {
+		row := tx.QueryRow(ctx, employeeSelectCols+` WHERE id = $1`, id.String())
+		emp, err := r.scanEmployee(row.Scan)
+		if errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("employee not found: %w", domain.ErrNotFound)
 		}
-		if rowErr != nil {
-			return fmt.Errorf("query employee: %w", rowErr)
-		}
-
-		// Reconstruct employee domain object
-		var mid *domain.EmployeeID
-		if managerID != nil {
-			m := domain.MustNewEmployeeID(*managerID)
-			mid = &m
-		}
-
-		emp, err := domain.RehydrateEmployee(
-			domain.MustNewEmployeeID(empID),
-			domain.MustNewTenantID(tenantID.String()),
-			email, phone, fullName,
-			domain.Gender(gender),
-			birthDate,
-			nationalID, taxID,
-			domain.MustNewDepartmentID(deptID),
-			domain.MustNewPositionID(posID),
-			mid,
-			domain.EmploymentStatus(status),
-			domain.ContractType(contract),
-			joinDate,
-			terminationDate,
-			createdAt, updatedAt,
-		)
 		if err != nil {
-			return fmt.Errorf("rehydrate employee: %w", err)
+			return fmt.Errorf("query employee: %w", err)
 		}
 		employee = emp
 		return nil
@@ -132,57 +235,13 @@ func (r *EmployeeRepository) GetByID(ctx context.Context, tenantID domain.Tenant
 func (r *EmployeeRepository) GetByTenantAndEmail(ctx context.Context, tenantID domain.TenantID, email string) (*domain.Employee, error) {
 	var employee *domain.Employee
 	err := pgtenant.WithTenantTx(ctx, r.pool, tenantID.String(), "", func(tx pgx.Tx) error {
-		query := `
-			SELECT id, tenant_id, email, phone, full_name, gender, birth_date, national_id, tax_id,
-			       department_id, position_id, manager_id, status, contract_type, join_date, termination_date, created_at, updated_at
-			FROM employee.employees
-			WHERE tenant_id = $1 AND email = $2
-		`
-		var (
-			empID, deptID, posID           string
-			emailVal, phone, fullName      string
-			gender, status, contract       string
-			managerID                      *string
-			terminationDate                *time.Time
-			birthDate                      *time.Time
-			nationalID, taxID              string
-			joinDate, createdAt, updatedAt time.Time
-		)
-		rowErr := tx.QueryRow(ctx, query, tenantID.String(), email).Scan(
-			&empID, &tenantID, &emailVal, &phone, &fullName, &gender, &birthDate, &nationalID, &taxID,
-			&deptID, &posID, &managerID, &status, &contract, &joinDate, &terminationDate, &createdAt, &updatedAt,
-		)
-		if rowErr == pgx.ErrNoRows {
+		row := tx.QueryRow(ctx, employeeSelectCols+` WHERE tenant_id = $1 AND email = $2`, tenantID.String(), email)
+		emp, err := r.scanEmployee(row.Scan)
+		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
-		if rowErr != nil {
-			return fmt.Errorf("query employee by email: %w", rowErr)
-		}
-
-		var mid *domain.EmployeeID
-		if managerID != nil {
-			m := domain.MustNewEmployeeID(*managerID)
-			mid = &m
-		}
-
-		emp, err := domain.RehydrateEmployee(
-			domain.MustNewEmployeeID(empID),
-			domain.MustNewTenantID(tenantID.String()),
-			emailVal, phone, fullName,
-			domain.Gender(gender),
-			birthDate,
-			nationalID, taxID,
-			domain.MustNewDepartmentID(deptID),
-			domain.MustNewPositionID(posID),
-			mid,
-			domain.EmploymentStatus(status),
-			domain.ContractType(contract),
-			joinDate,
-			terminationDate,
-			createdAt, updatedAt,
-		)
 		if err != nil {
-			return fmt.Errorf("rehydrate employee: %w", err)
+			return fmt.Errorf("query employee by email: %w", err)
 		}
 		employee = emp
 		return nil
@@ -195,6 +254,10 @@ func (r *EmployeeRepository) GetByTenantAndEmail(ctx context.Context, tenantID d
 
 // Update persists changes to an employee.
 func (r *EmployeeRepository) Update(ctx context.Context, employee *domain.Employee) error {
+	birthDate, nationalID, taxID, err := r.encryptPII(employee.BirthDate(), employee.NationalID(), employee.TaxID())
+	if err != nil {
+		return err
+	}
 	return pgtenant.WithTenantTx(ctx, r.pool, employee.TenantID().String(), "", func(tx pgx.Tx) error {
 		query := `
 			UPDATE employee.employees
@@ -208,9 +271,9 @@ func (r *EmployeeRepository) Update(ctx context.Context, employee *domain.Employ
 			employee.Phone(),
 			employee.FullName(),
 			string(employee.Gender()),
-			employee.BirthDate(),
-			employee.NationalID(),
-			employee.TaxID(),
+			birthDate,
+			nationalID,
+			taxID,
 			employee.DepartmentID().String(),
 			employee.PositionID().String(),
 			managerIDOrNil(employee.ManagerID()),
@@ -251,14 +314,8 @@ func (r *EmployeeRepository) ListByTenant(ctx context.Context, tenantID domain.T
 	var employees []*domain.Employee
 	err := pgtenant.WithTenantTx(ctx, r.pool, tenantID.String(), "", func(tx pgx.Tx) error {
 		where, args := employeeWhere(tenantID, filters)
-		query := `
-			SELECT id, tenant_id, email, phone, full_name, gender, birth_date, national_id, tax_id,
-			       department_id, position_id, manager_id, status, contract_type, join_date, termination_date, created_at, updated_at
-			FROM employee.employees` + where
 		argNum := len(args) + 1
-
-		// Add pagination
-		query += fmt.Sprintf(" ORDER BY created_at DESC LIMIT $%d OFFSET $%d", argNum, argNum+1)
+		query := employeeSelectCols + where + fmt.Sprintf(" ORDER BY created_at DESC LIMIT $%d OFFSET $%d", argNum, argNum+1)
 		args = append(args, filters.Limit, filters.Offset)
 
 		rows, err := tx.Query(ctx, query, args...)
@@ -268,47 +325,9 @@ func (r *EmployeeRepository) ListByTenant(ctx context.Context, tenantID domain.T
 		defer rows.Close()
 
 		for rows.Next() {
-			var (
-				empID, deptID, posID           string
-				email, phone, fullName         string
-				gender, status, contract       string
-				managerID                      *string
-				terminationDate                *time.Time
-				birthDate                      *time.Time
-				nationalID, taxID              string
-				joinDate, createdAt, updatedAt time.Time
-			)
-			if err := rows.Scan(
-				&empID, &tenantID, &email, &phone, &fullName, &gender, &birthDate, &nationalID, &taxID,
-				&deptID, &posID, &managerID, &status, &contract, &joinDate, &terminationDate, &createdAt, &updatedAt,
-			); err != nil {
-				return fmt.Errorf("scan employee: %w", err)
-			}
-
-			var mid *domain.EmployeeID
-			if managerID != nil {
-				m := domain.MustNewEmployeeID(*managerID)
-				mid = &m
-			}
-
-			emp, err := domain.RehydrateEmployee(
-				domain.MustNewEmployeeID(empID),
-				domain.MustNewTenantID(tenantID.String()),
-				email, phone, fullName,
-				domain.Gender(gender),
-				birthDate,
-				nationalID, taxID,
-				domain.MustNewDepartmentID(deptID),
-				domain.MustNewPositionID(posID),
-				mid,
-				domain.EmploymentStatus(status),
-				domain.ContractType(contract),
-				joinDate,
-				terminationDate,
-				createdAt, updatedAt,
-			)
+			emp, err := r.scanEmployee(rows.Scan)
 			if err != nil {
-				return fmt.Errorf("rehydrate employee: %w", err)
+				return fmt.Errorf("scan employee: %w", err)
 			}
 			employees = append(employees, emp)
 		}
@@ -365,60 +384,16 @@ func isUniqueViolation(err error) bool {
 func (r *EmployeeRepository) GetByManager(ctx context.Context, tenantID domain.TenantID, managerID domain.EmployeeID) ([]*domain.Employee, error) {
 	var employees []*domain.Employee
 	err := pgtenant.WithTenantTx(ctx, r.pool, tenantID.String(), "", func(tx pgx.Tx) error {
-		query := `
-			SELECT id, tenant_id, email, phone, full_name, gender, birth_date, national_id, tax_id,
-			       department_id, position_id, manager_id, status, contract_type, join_date, termination_date, created_at, updated_at
-			FROM employee.employees
-			WHERE tenant_id = $1 AND manager_id = $2
-		`
-		rows, err := tx.Query(ctx, query, tenantID.String(), managerID.String())
+		rows, err := tx.Query(ctx, employeeSelectCols+` WHERE tenant_id = $1 AND manager_id = $2`, tenantID.String(), managerID.String())
 		if err != nil {
 			return fmt.Errorf("query by manager: %w", err)
 		}
 		defer rows.Close()
 
 		for rows.Next() {
-			var (
-				empID, deptID, posID           string
-				email, phone, fullName         string
-				gender, status, contract       string
-				managerIDVal                   *string
-				terminationDate                *time.Time
-				birthDate                      *time.Time
-				nationalID, taxID              string
-				joinDate, createdAt, updatedAt time.Time
-			)
-			if err := rows.Scan(
-				&empID, &tenantID, &email, &phone, &fullName, &gender, &birthDate, &nationalID, &taxID,
-				&deptID, &posID, &managerIDVal, &status, &contract, &joinDate, &terminationDate, &createdAt, &updatedAt,
-			); err != nil {
-				return fmt.Errorf("scan employee: %w", err)
-			}
-
-			var mid *domain.EmployeeID
-			if managerIDVal != nil {
-				m := domain.MustNewEmployeeID(*managerIDVal)
-				mid = &m
-			}
-
-			emp, err := domain.RehydrateEmployee(
-				domain.MustNewEmployeeID(empID),
-				domain.MustNewTenantID(tenantID.String()),
-				email, phone, fullName,
-				domain.Gender(gender),
-				birthDate,
-				nationalID, taxID,
-				domain.MustNewDepartmentID(deptID),
-				domain.MustNewPositionID(posID),
-				mid,
-				domain.EmploymentStatus(status),
-				domain.ContractType(contract),
-				joinDate,
-				terminationDate,
-				createdAt, updatedAt,
-			)
+			emp, err := r.scanEmployee(rows.Scan)
 			if err != nil {
-				return fmt.Errorf("rehydrate employee: %w", err)
+				return fmt.Errorf("scan employee: %w", err)
 			}
 			employees = append(employees, emp)
 		}
